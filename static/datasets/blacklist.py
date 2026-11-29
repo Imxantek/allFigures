@@ -1,5 +1,6 @@
 URL_BLACKLIST ={
                 # random bs
+                "https://www.dystryktzero.pl/figurka-skarbonka-pora-na-przygode-bmo.html"
                 "https://yatta.pl/Preorder_Lord_of_the_Rings_LARP_Stunt_Prop_Replica_1_1_Sting,321973,p",
                 "https://yatta.pl/Lord_of_the_Rings_Replica_1_1_Key_to_Bag_End_15_cm,297840,p",
                 "https://yatta.pl/Zack_Snyder_s_Justice_League_Museum_Masterline_Diorama_Bat_T,216489,p",

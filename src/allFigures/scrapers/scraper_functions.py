@@ -15,6 +15,17 @@ SCRAPES_DIR = os.path.dirname(CURRENT_FILE)
 ALLFIGURES_DIR = os.path.dirname(SCRAPES_DIR)
 SRC_DIR = os.path.dirname(ALLFIGURES_DIR)
 APP_DIR = os.path.dirname(SRC_DIR)
+MODEL_PATH = os.path.join(ALLFIGURES_DIR, "ML", "model_output", "model-best")
+
+_nlp = None
+
+
+def get_nlp():
+    global _nlp
+    if _nlp is None:
+        import spacy
+        _nlp = spacy.load(MODEL_PATH)
+    return _nlp
 
 from io import BytesIO
 from bs4 import BeautifulSoup
@@ -23,6 +34,8 @@ from fake_useragent import UserAgent
 from schemas.schemas import ScrapedOffer
 from PIL import Image as PILImage, UnidentifiedImageError
 from models.models import db, Character, Series, Offer, Figure, Image, SeriesAlias, CharacterAlias
+
+
 
 headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -93,26 +106,33 @@ def add_char_alias_to_cache(char_name: str, char_alias: str):
         KNOWN_CHARACTERS_CACHE[lower_char_alias][1].update(series_set)
 
 
-def process_scraped_data(raw_data):
-    if not raw_data:
-        return
+def process_scraped_data(raw_data: ScrapedOffer | dict | None) -> bool:
+    if raw_data is None:
+        return False
 
-    if not raw_data.get("ch_name"):
-        raw_data["error_reason"]="No character name"
-        save_failures_to_csv(raw_data)
-        return
+    offer = raw_data
+
+    # fetch failed / never filled — do not write a reject row
+    if offer.link is None and offer.fig_name is None:
+        return False
+
+    if not offer.ch_name:
+        save_failures_to_csv(offer, error_reason="No character name")
+        return False
 
     try:
-        valid_offer = ScrapedOffer.model_validate(raw_data)
-        try:
-            save_to_mysql(valid_offer)
-        except:
-            db.session.rollback()
-            print("Error saving offer")
+        valid_offer = ScrapedOffer.model_validate(offer)
     except ValidationError:
-        raw_data["error_reason"]="Pydantic data validation error"
-        save_failures_to_csv(raw_data)
+        save_failures_to_csv(offer, error_reason="Pydantic data validation error")
+        return False
 
+    try:
+        save_to_mysql(valid_offer)
+        return True
+    except Exception as e:
+        db.session.rollback()
+        print(f"Error saving offer ({valid_offer.link}): {e}")
+        return False
 
 def save_to_mysql(data: ScrapedOffer):
     # first, check if such offer already exists
@@ -122,6 +142,8 @@ def save_to_mysql(data: ScrapedOffer):
         # update price, status, and check if any new images appeared
         offer.price = data.price
         offer.status = data.status
+        offer.description=data.description
+        offer.offer_title=data.offer_title
         process_offer_images(offer.O_ID, data.imgs)
         db.session.commit()
         return
@@ -184,7 +206,7 @@ def save_to_mysql(data: ScrapedOffer):
                             store=data.store,
                             price=data.price,
                             status=data.status,
-                            title=data.title,
+                            offer_title=data.offer_title,
                             description=data.description,
                         )
             db.session.add(offer)
@@ -298,7 +320,7 @@ def save_to_mysql(data: ScrapedOffer):
                             store=data.store,
                             price=data.price,
                             status=data.status,
-                            title=data.title,
+                            offer_title=data.offer_title,
                             description=data.description,
                         )
                         db.session.add(offer)
@@ -339,7 +361,7 @@ def save_to_mysql(data: ScrapedOffer):
                     store=data.store,
                     price=data.price,
                     status=data.status,
-                    title=data.title,
+                    offer_title=data.offer_title,
                     description=data.description)
     db.session.add(new_offer)
     db.session.flush()
@@ -415,8 +437,11 @@ def get_name_from_mfc(code):
     # lookup mfc for with the JAN code
     url = f"https://myfigurecollection.net/browse.v4.php?barcode={code}"
     time.sleep(1)
+    try:
+        resp = requests.get(url, headers=headers, timeout=60)
+    except Exception as e:
+        return "",""
 
-    resp = requests.get(url, headers=headers, timeout=60)
     if not resp.ok:
         print("response not ok!")
         print(f"error while assessing {code}")
@@ -491,8 +516,88 @@ def get_name_from_cache(fig_name: str, series_title:str =""):
 
 
 
-def save_failures_to_csv(failed_offer: dict):
-    filename = f"rejects/rejects-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.csv"
-    with open(filename, 'a', newline='', encoding='utf-8') as f:
-        writer = csv.writer(f)
-        writer.writerow(failed_offer.values())
+def _serialize_reject_value(value) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
+def save_failures_to_csv(failed_offer: ScrapedOffer, error_reason: str = "") -> None:
+    reject_dir = os.path.join(ALLFIGURES_DIR, "rejects")
+    os.makedirs(reject_dir, exist_ok=True)
+    path = os.path.join(reject_dir, "rejects.csv")
+
+    row = [
+        _serialize_reject_value(getattr(failed_offer, name))
+        for name in ScrapedOffer.model_fields
+    ]
+    row.append(error_reason)
+
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerow(row)
+
+
+# def merge_failures():
+#     reject_dir = os.path.join(ALLFIGURES_DIR, "rejects")
+#     trg = os.path.join(reject_dir, "rejects_backup.csv")
+#
+#     with open(trg, 'a', encoding='utf-8') as f:
+#         for file in os.listdir(reject_dir):
+#             if file.endswith("backup.csv"):
+#                 continue
+#             path = os.path.join(reject_dir, file)
+#             print(path)
+#
+#             with open(path, 'r', encoding='utf-8') as src:
+#                 f.writelines(src.readlines())
+
+
+def find_with_model(offer_title: str, description: str):
+    nlp = get_nlp()
+    char_set: set[str] = set()
+    title_set: set[str] = set()
+    text = f"{offer_title or ''} {description or ''}".strip()
+    if not text:
+        return None, None
+    try:
+        doc = nlp(text)
+    except Exception:
+        return None, None
+    for ent in doc.ents:
+        if ent.label_ == 'CHARACTER':
+            char_set.add(ent.text)
+        if ent.label_ == 'TITLE':
+            title_set.add(ent.text)
+    char, title = None, None
+    if len(char_set) == 1:
+        char = char_set.pop()
+    if len(title_set) == 1:
+        title = title_set.pop()
+
+    return char, title
+
+# def extract_from_rejects():
+#     reject_dir = os.path.join(ALLFIGURES_DIR, "rejects")
+#     trg = os.path.join(reject_dir, "rejects_backup.csv")
+#     remaining_rows = []
+#     with open(trg, 'r', encoding='utf-8') as f:
+#         reader = csv.reader(f)
+#         for row in reader:
+#             res=extract(row[2])
+#             char,title=find_with_model(res.get('offer_title', " "), res.get('description', " "))
+#             print(row)
+#
+#             if not res.get('ch_name'):
+#                 res['ch_name']=char
+#             if not res.get('series_title'):
+#                 res['series_title']=title
+#             if process_scraped_data(res):
+#                print("sent to mysql")
+#             else:
+#                 print("failure in this row")
+#                 remaining_rows.append(row)
+#
+#     with open(trg, 'w', newline='', encoding='utf-8') as f:
+#         writer = csv.writer(f)
+#         writer.writerows(remaining_rows)
+

@@ -15,9 +15,27 @@ class ScrapedOffer(BaseModel):
     scale: Optional[str] = None
     store: StoreEnum
     ch_name: str = Field(..., min_length=2)
-    imgs: set = []
-    title: Optional[str] = None
+    imgs: list = []
+    offer_title: Optional[str] = None
     description: Optional[str] = None
+
+    @classmethod
+    def empty(cls) -> "ScrapedOffer":
+        return cls.model_construct(
+            fig_name=None,
+            price=None,
+            link=None,
+            code=None,
+            series_title=None,
+            manufacturer=None,
+            status=None,
+            scale=None,
+            store=None,
+            ch_name=None,
+            imgs=[],
+            offer_title=None,
+            description=None,
+        )
 
 
 class Figure(BaseModel):

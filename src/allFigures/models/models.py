@@ -33,7 +33,7 @@ class Offer(db.Model):
     store=db.Column(db.Enum(StoreEnum),nullable=False)
     price=db.Column(db.Numeric(precision=10, scale=2))
     status=db.Column(db.Enum(StatusEnum),nullable=False)
-    title=db.Column(db.String(500))
+    offer_title=db.Column(db.String(500))
     description=db.Column(db.String(1000))
     __table_args__ = ()
 
